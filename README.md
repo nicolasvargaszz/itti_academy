@@ -1,292 +1,126 @@
-# Uendi RAG — Sistema de Conocimiento para Chatbot Bancario
+# Uendi RAG: knowledge system for a banking chatbot
 
-> Proyecto académico desarrollado para el curso de Inteligencia Artificial Generativa — ITTI Academy.
-> Propuesta técnica para evolucionar a **Uendi**, el chatbot del **Banco Ueno (Paraguay)**, hacia una arquitectura RAG.
+RAG chatbot that answers questions about a Paraguayan digital bank from its official help center and cites the article it used. Built for the itti academy Generative AI program as a technical proposal to move **Uendi**, the chatbot of **Banco Ueno**, to a retrieval-augmented architecture.
 
----
+![Uendi chat: answer with sources](frontend/image/captura_uendi2.png)
 
-## ¿Qué problema resuelve?
+## The problem
 
-Uendi, como muchos chatbots bancarios, tiene el conocimiento "hardcodeado" en el modelo. Cada vez que el banco lanza un producto nuevo, cambia una tasa o actualiza una condición, alguien tiene que reconfigurar el bot manualmente.
+Banking chatbots often have their knowledge baked into the model or into hand-written flows. Every new product, rate or condition means someone has to reconfigure the bot by hand.
 
-Este proyecto implementa un sistema **RAG (Retrieval-Augmented Generation)** que:
+This project keeps the knowledge outside the model:
 
-1. **Scrapea** automáticamente el centro de ayuda oficial (`ayuda.ueno.com.py`)
-2. **Indexa** los artículos en una base de datos vectorial
-3. **Responde** preguntas inyectando solo los fragmentos relevantes en el prompt del LLM
+1. **Scrapes** the official help center (`ayuda.ueno.com.py`).
+2. **Indexes** the articles in a vector database.
+3. **Answers** by injecting only the relevant fragments into the LLM prompt, with the source cited.
 
-Cuando el banco actualiza su documentación, basta con re-correr la ingesta — sin reentrenar el modelo.
+When the bank updates its documentation, you rerun the ingestion. No retraining.
 
----
+## How it works
 
-## Screenshots
-
-![Uendi chat — conversación inicial](frontend/image/captura_uendi1.png)
-
-![Uendi chat — respuesta con fuentes](frontend/image/captura_uendi2.png)
-
-![Uendi chat — consulta de producto bancario](frontend/image/capturauendi3.png)
-
----
-
-## Demo
-
-```
-Usuario: ¿Qué es la tarjeta de débito virtual?
-Uendi:   La tarjeta virtual de ueno es una tarjeta de débito Mastercard
-         internacional alojada en tu celular dentro de la app ueno. Está
-         ligada a tu Caja de ahorro...
-         Fuente: ¿Qué es una tarjeta de débito virtual? - ayuda.ueno.com.py
+```mermaid
+flowchart LR
+    subgraph Ingestion["Ingestion (run once)"]
+        H["ayuda.ueno.com.py<br/>561 articles"] --> S["Scraper<br/>BeautifulSoup"]
+        S --> C["Chunker<br/>1,500 chars, 200 overlap"]
+        C --> E["Embeddings<br/>sentence-transformers, local CPU"]
+        E --> DB[("ChromaDB<br/>597 chunks")]
+    end
+    subgraph Query["Query (every request)"]
+        U["User question"] --> Q["Query embedding"]
+        Q --> R["Top 4 chunks<br/>cosine distance < 0.7"]
+        DB --> R
+        R --> X["build_context()<br/>numbered documents with URLs"]
+        X --> L["Llama 3.1 8B on Groq"]
+        L --> A["Answer + cited source"]
+    end
 ```
 
----
+The FastAPI scaffold in `backend/` adds input guardrails (length limits and prompt-injection patterns) before the LLM call; the Streamlit MVP does not use them yet.
 
-## Arquitectura
+Example:
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     PIPELINE DE INGESTA                      │
-│                   (se corre una sola vez)                    │
-│                                                             │
-│  ayuda.ueno.com.py  →  scraper  →  chunker  →  embedder    │
-│       (561 artículos)    (BS4)    (1500 chars)  (ST local)  │
-│                                        ↓                    │
-│                                   ChromaDB                  │
-│                                  (597 chunks)               │
-└─────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────┐
-│                    PIPELINE DE CONSULTA                      │
-│                    (en cada request)                        │
-│                                                             │
-│  Usuario → query embedding → ChromaDB search → top-4 chunks │
-│                                    ↓                        │
-│              build_context() → Groq API (Llama 3.1) → resp  │
-└─────────────────────────────────────────────────────────────┘
+User:  What is the virtual debit card?
+Uendi: (answer in Spanish, grounded in the retrieved article)
+       Source: ¿Qué es una tarjeta de débito virtual? - ayuda.ueno.com.py
 ```
 
----
+More screenshots: [first message](frontend/image/captura_uendi1.png), [banking product question](frontend/image/capturauendi3.png).
 
-## Stack Tecnológico
+## Numbers
 
-### AI / LLM Stack
+| Metric | Value |
+|---|---|
+| Articles scraped | 561 |
+| Chunks indexed | 597 |
+| Embedding model | `paraphrase-multilingual-MiniLM-L12-v2` (384 dimensions, ~118 MB, CPU, Spanish support) |
+| Chunk size / overlap | 1,500 / 200 characters (~375 / ~50 tokens) |
+| Retrieval | top 4 chunks, cosine distance below 0.7 |
+| Conversation memory | last 6 turns |
 
-| Componente | Tecnología | Costo |
+## Stack
+
+| Piece | Technology | Cost |
 |---|---|---|
-| Embeddings | `sentence-transformers` — `paraphrase-multilingual-MiniLM-L12-v2` | $0 (local, CPU) |
-| Vector DB | ChromaDB embedded | $0 (in-process) |
-| LLM | Groq API — `llama-3.1-8b-instant` | $0 (free tier) |
-| LLM alternativo | Google AI Studio — Gemini 1.5 Flash | $0 (free tier) |
+| Embeddings | sentence-transformers, `paraphrase-multilingual-MiniLM-L12-v2` | $0, local CPU |
+| Vector DB | ChromaDB, embedded | $0, in process |
+| LLM | Groq API, `llama-3.1-8b-instant` | $0, free tier |
+| Alternative LLM | Google AI Studio, Gemini 1.5 Flash | $0, free tier |
+| MVP UI | Streamlit | |
+| Production scaffold | FastAPI backend, Next.js 14 + Tailwind frontend | |
+| Deployment | Docker + Docker Compose | |
 
-El modelo de embeddings corre 100% en CPU sin API key. Soporte nativo en español.
-
-### Backend / MVP
-- **Python 3.12**
-- **Streamlit** — UI del MVP (zero config)
-- **FastAPI** — scaffold para la versión de producción
-- **BeautifulSoup4 + requests** — scraper web
-
-### Frontend (scaffold)
-- **Next.js 14** App Router, TypeScript
-- **Tailwind CSS + shadcn/ui**
-
-### Infraestructura
-- **Docker + Docker Compose** — deployment reproducible
-- **ChromaDB** → migración a **Qdrant** para producción
-
----
-
-## Desarrollo Asistido por IA — Claude Code
-
-Este proyecto fue desarrollado íntegramente con **Claude Code Pro** (modelo `claude-sonnet-4-6`) como asistente de desarrollo.
-
-### ¿Qué es Claude Code?
-
-[Claude Code](https://claude.ai/code) es el CLI oficial de Anthropic. Funciona como un agente de software que puede leer, escribir y ejecutar código directamente en tu entorno, con acceso al sistema de archivos, terminal y herramientas de desarrollo.
-
-### Skills (Slash Commands) utilizados
-
-| Skill | Descripción | Uso en este proyecto |
-|---|---|---|
-| `/init` | Analiza el codebase y genera `CLAUDE.md` con documentación | Generó la documentación inicial del proyecto y arquitectura |
-| `/model` | Configura el modelo de Claude | Configuró `claude-sonnet-4-6` con esfuerzo `max` |
-| `/run` | Lanza la app y verifica que funciona en el browser | Verificó que Streamlit levantaba correctamente en `:8501` |
-| `/code-review` | Revisa el diff en busca de bugs y mejoras | Revisión de seguridad del pipeline RAG |
-
-### Herramientas internas de Claude Code usadas
-
-- **`Bash`** — ejecutar pip, python, git, curl desde el agente
-- **`Read / Write / Edit`** — crear y modificar todos los archivos del proyecto
-- **`Monitor`** — observar el proceso de ingesta corriendo en background (570 artículos, ~15 min)
-- **`Agent (Explore)`** — exploración del codebase para entender la estructura antes de editar
-
-### MCP (Model Context Protocol)
-
-Este proyecto utilizó el servidor MCP de **Google Drive** (`mcp__claude_ai_Google_Drive`) para acceder al documento de especificación del proyecto (`uendi.md`) almacenado en Google Docs. El MCP permitió que Claude Code leyera el documento directamente sin necesidad de descargarlo manualmente.
-
-**¿Qué es MCP?** Model Context Protocol es el estándar abierto de Anthropic que permite conectar modelos de IA con fuentes de datos externas (Google Drive, GitHub, bases de datos, APIs) de forma segura y estandarizada.
-
-### Workflow real de desarrollo con Claude Code
+## Repository layout
 
 ```
-1. /init → generó CLAUDE.md con arquitectura y reglas del proyecto
-2. Claude leyó uendi.md via Google Drive MCP para entender el contexto
-3. Claude escribió mvp/ingest.py con el scraper de 3 niveles
-4. Monitor tool → observó los 570 artículos siendo indexados en tiempo real
-5. Claude debuggeó incompatibilidad groq==0.9.0 + httpx>=0.28 y la resolvió
-6. Claude refactorizó rag.py para usar @st.cache_resource (Streamlit)
-7. /run → verificó que la app levantaba y respondía en el browser
+mvp/        Working MVP: ingest.py (scrape, chunk, embed, store), rag.py (RAGEngine), app.py (Streamlit UI)
+backend/    FastAPI scaffold for production: ingestion/, retrieval/, generation/ (+ tests/)
+frontend/   Next.js 14 scaffold: chat interface with source citations, admin panel
+scripts/    Standalone utilities
+data/       Generated locally, not in git (scraped articles and the ChromaDB index)
 ```
 
----
+## Run it
 
-## Estructura del Proyecto
-
-```
-uendi-rag/
-├── mvp/                    # MVP funcional (Streamlit)
-│   ├── ingest.py           # Pipeline: scraping → chunking → embeddings → ChromaDB
-│   ├── rag.py              # Motor RAG: RAGEngine class con retrieve/generate/ask
-│   ├── app.py              # UI Streamlit
-│   └── requirements.txt
-│
-├── backend/                # Scaffold FastAPI (producción)
-│   └── app/
-│       ├── ingestion/      # scraper, chunker, embedder, loader
-│       ├── retrieval/      # retriever, reranker, augmenter
-│       └── generation/     # generator, guardrails
-│
-├── frontend/               # Scaffold Next.js 14 (producción)
-│   └── src/
-│       └── components/
-│           ├── chat/       # ChatInterface, MessageBubble, SourceCitation
-│           └── admin/      # AdminPanel
-│
-├── scripts/                # Utilidades standalone
-├── data/                   # Generado localmente — NO en git
-│   ├── scraped/            # ueno_articles.json (561 artículos)
-│   └── chroma_db/          # ChromaDB persistente (597 chunks)
-│
-├── Dockerfile
-├── docker-compose.yml
-├── docker-entrypoint.sh
-├── .env.example
-├── CLAUDE.md               # Instrucciones para Claude Code
-└── design-system.md        # Tokens de diseño (colores, tipografía, componentes)
-```
-
----
-
-## Instalación y Uso Local
-
-### Prerequisitos
-- Python 3.12+
-- Una API key gratuita de [Groq](https://console.groq.com) (100k tokens/día)
-
-### Setup
+You need Python 3.12 and a free [Groq](https://console.groq.com) API key.
 
 ```bash
-# 1. Clonar el repositorio
 git clone https://github.com/nicolasvargaszz/itti_academy.git
 cd itti_academy
-
-# 2. Crear entorno virtual
-python3.12 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-
-# 3. Instalar dependencias
+python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r mvp/requirements.txt
-
-# 4. Configurar variables de entorno
-cp .env.example .env
-# Editar .env y agregar tu GROQ_API_KEY
-
-# 5. Correr ingesta (primera vez — ~15 min)
-python mvp/ingest.py
-
-# 6. Iniciar la UI
-streamlit run mvp/app.py
+cp .env.example .env            # add your GROQ_API_KEY
+python mvp/ingest.py            # first time only, about 15 minutes
+streamlit run mvp/app.py        # http://localhost:8501
 ```
 
-Abrir **http://localhost:8501**
+With Docker, `docker compose up app` runs the ingestion automatically on first start if `data/chroma_db/` does not exist. To run it separately: `docker compose --profile ingest up ingest`, then `docker compose up app`.
 
----
-
-## Deployment con Docker
-
-### Opción A — Inicio automático (recomendado)
-
-Si no existe `data/chroma_db/`, el contenedor corre la ingesta automáticamente al primer arranque.
+## Tests
 
 ```bash
-cp .env.example .env
-# Agregar GROQ_API_KEY en .env
-
-docker compose up app
+cd backend
+pip install fastapi langchain-text-splitters==0.2.2 pytest
+pytest -q
 ```
 
-La primera vez tarda ~15 min (scraping + embeddings). Las siguientes son instantáneas.
+The tests cover the pure pieces of the pipeline: chunk size and citation metadata, the numbered context the LLM cites from, top-k reranking, and the guardrails that reject empty, oversized and prompt-injection queries. They run in CI without the embedding model or an API key.
 
-### Opción B — Ingesta manual + app separados
+## How it was built
 
-```bash
-# Paso 1: correr solo la ingesta
-docker compose --profile ingest up ingest
-
-# Paso 2: iniciar la app (ya tiene datos)
-docker compose up app
-```
-
-### Variables de entorno requeridas
-
-```bash
-# .env
-GROQ_API_KEY=gsk_...          # console.groq.com — gratis
-CHROMA_PATH=./data/chroma_db
-SCRAPED_DATA_PATH=./data/scraped/ueno_articles.json
-```
-
----
-
-## Datos técnicos del MVP
-
-| Métrica | Valor |
-|---|---|
-| Artículos scrapeados | 561 |
-| Chunks indexados | 597 |
-| Dimensión de embeddings | 768 |
-| Modelo de embeddings | paraphrase-multilingual-MiniLM-L12-v2 |
-| Tamaño del modelo | ~118 MB |
-| Chunk size | 1500 chars (~375 tokens) |
-| Chunk overlap | 200 chars (~50 tokens) |
-| Cosine similarity threshold | < 0.7 |
-| Chunks por query (top-k) | 4 |
-| Historial de conversación | últimos 6 turnos |
-
----
-
-## Contexto Académico
-
-Este proyecto es la implementación práctica de una propuesta técnica académica que responde a:
-
-> *¿Cómo puede un banco resolver el problema de desactualización de su chatbot sin reentrenar el LLM cada vez que cambia un producto?*
-
-La respuesta es RAG: en lugar de "memorizar" el conocimiento en los pesos del modelo, se mantiene una base de documentos actualizada y se inyecta el contexto relevante en cada consulta.
-
-Ver `uendi.md` para el documento técnico completo (fundamentos teóricos, análisis de riesgos, roadmap de producción).
-
----
+Developed with Claude Code as a coding agent: it read the project spec from Google Drive through MCP, wrote the three-level scraper and the ingestion pipeline, monitored the ingestion of the help center in the background, fixed a `groq==0.9.0` + `httpx>=0.28` incompatibility, and verified the Streamlit app end to end. The full spec is in [`uendi.md`](uendi.md).
 
 ## Roadmap
 
-- [x] MVP funcional con Streamlit
-- [x] Scraper de 3 niveles para `ayuda.ueno.com.py`
-- [x] Pipeline de ingesta completo
-- [x] Motor RAG con ChromaDB + Groq
-- [x] Deployment con Docker
-- [ ] Backend FastAPI con endpoints `/chat` y `/admin`
-- [ ] UI Next.js 14 con design system completo
-- [ ] Migración a Qdrant para producción
-- [ ] Reranker semántico (cross-encoder)
-- [ ] Búsqueda híbrida (densa + dispersa BM25)
-- [ ] Panel de administración para re-ingestar sin reiniciar
+- [x] Working MVP with Streamlit
+- [x] Three-level scraper for `ayuda.ueno.com.py`
+- [x] Full ingestion pipeline
+- [x] RAG engine with ChromaDB + Groq
+- [x] Docker deployment
+- [ ] FastAPI backend with `/chat` and `/admin` endpoints
+- [ ] Next.js 14 UI with the full design system
+- [ ] Migration to Qdrant for production
+- [ ] Semantic reranker (cross-encoder)
+- [ ] Hybrid search (dense + BM25)
+- [ ] Admin panel to re-ingest without restarting
